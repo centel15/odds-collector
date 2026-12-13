@@ -1,0 +1,81 @@
+name: Capturar cuotas NBA
+
+on:
+  schedule:
+    - cron: "0 8 * * *"                 # captura de la mañana: 08:00 UTC
+    - cron: "*/15 16-23,0-4 * * *"      # cierres: cada 15 min, de 16:00 a 04:59 UTC
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Qué ejecutar a mano"
+        type: choice
+        options: [snap, close, status]
+        default: snap
+
+permissions:
+  contents: write
+
+concurrency:
+  group: odds-collector
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REMOTE_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+      ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install requests
+
+      - name: Restaurar datos
+        run: |
+          mkdir -p data
+          if git ls-remote --exit-code --heads "$REMOTE_URL" data >/dev/null 2>&1; then
+            tmp="$(mktemp -d)"
+            git clone -q --depth 1 --branch data --single-branch "$REMOTE_URL" "$tmp"
+            cp "$tmp/odds.sqlite" data/odds.sqlite
+            echo "Datos restaurados"
+          else
+            echo "Sin datos previos (primera ejecución)"
+          fi
+          if [ -f data/odds.sqlite ]; then sha256sum data/odds.sqlite | cut -d' ' -f1 > /tmp/before.sha; else echo none > /tmp/before.sha; fi
+
+      - name: Capturar cuotas
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            case "${{ inputs.command }}" in
+              snap)   python collector.py snap --kind manual ;;
+              close)  python collector.py close ;;
+              status) python collector.py status ;;
+            esac
+          elif [ "${{ github.event.schedule }}" = "0 8 * * *" ]; then
+            python collector.py snap --kind morning
+          else
+            python collector.py close
+          fi
+
+      - name: Guardar datos
+        run: |
+          if [ ! -f data/odds.sqlite ]; then echo "No hay base de datos que guardar"; exit 0; fi
+          new="$(sha256sum data/odds.sqlite | cut -d' ' -f1)"
+          old="$(cat /tmp/before.sha)"
+          if [ "$new" = "$old" ]; then echo "Sin cambios: no se guarda nada"; exit 0; fi
+          tmp="$(mktemp -d)"
+          cp data/odds.sqlite "$tmp/odds.sqlite"
+          cd "$tmp"
+          git init -q -b data
+          git config user.name "odds-bot"
+          git config user.email "odds-bot@users.noreply.github.com"
+          git add odds.sqlite
+          git commit -q -m "datos $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -q --force "$REMOTE_URL" data
+          echo "Datos guardados en la rama data"
