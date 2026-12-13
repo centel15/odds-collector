@@ -7,7 +7,7 @@ Uso:
     python collector.py status
 
 Presupuesto: el coste de cada llamada es (nº de mercados) x (nº de regiones). Por defecto solo
-h2h (ganador) y región 'eu' = 1 crédito por llamada. Se frena sola si quedan pocos créditos.
+h2h (ganador) y hasta 10 casas = 1 crédito por llamada. Se frena sola si quedan pocos créditos.
 """
 import argparse
 import os
@@ -22,6 +22,10 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "odds.sqlite"
 URL = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
 RESERVE = 40  # créditos que nunca se tocan
+# Hasta 10 casas = 1 crédito por llamada (11-20 = 2 créditos...). Referencias: pinnacle y bolsas
+# (betfair_ex_eu, matchbook). Para añadir casas edita esta lista (ojo: >10 casas cuesta más).
+DEFAULT_BOOKMAKERS = ("pinnacle,betfair_ex_eu,matchbook,bwin_de,sport888,"
+                      "williamhill,betsson,marathonbet,coolbet,unibet_nl")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -70,9 +74,17 @@ def parse_events(events: list[dict], snapshot_id: int) -> list[tuple]:
     return rows
 
 
-def fetch_odds(key: str, regions: str, markets: str):
-    r = requests.get(URL, params={"apiKey": key, "regions": regions, "markets": markets,
-                                  "oddsFormat": "decimal", "dateFormat": "iso"}, timeout=60)
+def build_params(key: str, regions: str, markets: str, bookmakers: str = "") -> dict:
+    p = {"apiKey": key, "markets": markets, "oddsFormat": "decimal", "dateFormat": "iso"}
+    if bookmakers:
+        p["bookmakers"] = bookmakers        # tiene prioridad sobre regions
+    else:
+        p["regions"] = regions
+    return p
+
+
+def fetch_odds(key: str, regions: str, markets: str, bookmakers: str = ""):
+    r = requests.get(URL, params=build_params(key, regions, markets, bookmakers), timeout=60)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200].replace(key, '***')}")
     h = r.headers
@@ -130,7 +142,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=["snap", "close", "status"])
     ap.add_argument("--kind", default="morning")
-    ap.add_argument("--regions", default="eu")
+    ap.add_argument("--regions", default="eu", help="solo se usa si --bookmakers va vacío")
+    ap.add_argument("--bookmakers", default=DEFAULT_BOOKMAKERS,
+                    help="casas separadas por comas (vacío = usar --regions)")
     ap.add_argument("--markets", default="h2h")
     ap.add_argument("--window", type=int, default=30, help="minutos antes del salto para el cierre")
     args = ap.parse_args()
@@ -148,12 +162,13 @@ def main() -> None:
         raise SystemExit(f"Quedan {remaining} créditos (reserva {RESERVE}): no se llama a la API.")
 
     now = datetime.now(timezone.utc)
-    fetch = lambda: fetch_odds(key, args.regions, args.markets)
+    fetch = lambda: fetch_odds(key, args.regions, args.markets, args.bookmakers)
+    label = f"bk:{args.bookmakers}" if args.bookmakers else args.regions
     if args.command == "snap":
-        sid = take_snapshot(conn, fetch, args.kind, args.regions, args.markets, now)
+        sid = take_snapshot(conn, fetch, args.kind, label, args.markets, now)
         print(f"Captura #{sid} ({args.kind}) guardada.")
     else:
-        sid = run_close(conn, fetch, args.regions, args.markets, now, args.window)
+        sid = run_close(conn, fetch, label, args.markets, now, args.window)
         print(f"Captura de cierre #{sid} guardada." if sid else "Nada que capturar ahora.")
     status(conn)
 
