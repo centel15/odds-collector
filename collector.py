@@ -7,7 +7,7 @@ Uso:
     python collector.py status
 
 Presupuesto: el coste de cada llamada es (nº de mercados) x (nº de regiones). Por defecto solo
-h2h (ganador) y región 'us' = 1 crédito por llamada. Se frena sola si quedan pocos créditos.
+h2h (ganador) y región 'eu' = 1 crédito por llamada. Se frena sola si quedan pocos créditos.
 """
 import argparse
 import os
@@ -120,13 +120,17 @@ def status(conn) -> None:
             "SELECT snapshot_id, taken_at_utc, kind, credits_last FROM snapshots ORDER BY snapshot_id DESC LIMIT 5"):
         n_ev = conn.execute("SELECT COUNT(DISTINCT event_id) FROM odds WHERE snapshot_id=?", (sid,)).fetchone()[0]
         print(f"  #{sid} {ts[:19]} {kind:8s} partidos: {n_ev} | coste: {last}")
+    row = conn.execute("SELECT MAX(snapshot_id) FROM snapshots").fetchone()
+    if row and row[0]:
+        books = [r[0] for r in conn.execute("SELECT DISTINCT bookmaker FROM odds WHERE snapshot_id=? ORDER BY 1", (row[0],))]
+        print(f"Casas en la última captura ({len(books)}): {', '.join(books)}")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=["snap", "close", "status"])
     ap.add_argument("--kind", default="morning")
-    ap.add_argument("--regions", default="us")
+    ap.add_argument("--regions", default="eu")
     ap.add_argument("--markets", default="h2h")
     ap.add_argument("--window", type=int, default=30, help="minutos antes del salto para el cierre")
     args = ap.parse_args()
